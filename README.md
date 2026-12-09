@@ -8,7 +8,7 @@ site's public pages.
 | Path | Plugin | Tier |
 |---|---|---|
 | `wordpress/concierge-scout/` | Concierge Scout | Public pages only; never reads the database |
-| `wordpress/ai-concierge/` | AI Concierge (planned) | May read the site database when the client allows it |
+| `wordpress/ai-concierge/` | AI Concierge | Database-connected tier; used only when the client permits site access |
 
 Each plugin folder is a complete, installable WordPress plugin. Build the
 install zip from the plugin folder itself; zips are not tracked.
