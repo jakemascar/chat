@@ -159,7 +159,8 @@ No custom tables and no files are written.
 - `cns_refresh_pages` — daily refresh slice size (default 30).
 - `cns_ssl_verify` — disable TLS verification for local development only.
 - `cns_alert_sent` — transient controlling the failure alert email.
-- Settings constants: `CNS_GEMINI_API_KEY`, `ID_AI_GEMINI_API_KEY` override
+- Settings constants: `CNS_GEMINI_API_KEY` (or the legacy `ID_AI_GEMINI_API_KEY`
+  from the earlier TaskTweaky AI Concierge build) override
   the stored key.
 
 ## 9. Change checklist

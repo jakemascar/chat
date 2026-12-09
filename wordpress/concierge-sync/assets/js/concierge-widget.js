@@ -35,6 +35,9 @@
 
 	var history = loadHistory();
 	var pending = false;
+	var inflight = null;
+	var lastPayload = null;
+	var TIMEOUT_MS = 25000;
 
 	function loadHistory() {
 		try {
@@ -78,6 +81,9 @@
 		}
 
 		root.setAttribute('data-open', open ? '1' : '0');
+		if (launcherEl) {
+			launcherEl.setAttribute('aria-expanded', open ? 'true' : 'false');
+		}
 		try {
 			window.sessionStorage.setItem(config.openKey, open ? '1' : '0');
 		} catch (error) {
@@ -406,7 +412,7 @@
 		root.id = 'ttc-concierge';
 		root.setAttribute('data-open', '0');
 		root.innerHTML = [
-			'<button type="button" class="ttc-launcher" aria-label="' + escapeAttr(config.strings.open) + '">',
+			'<button type="button" class="ttc-launcher" aria-expanded="false" aria-controls="ttc-sync-panel" aria-label="' + escapeAttr(config.strings.open) + '">',
 			'<span class="ttc-face">' + markHtml() + '</span>',
 			'<span class="ttc-launcher-text"><strong class="ttc-launcher-title"></strong><span class="ttc-launcher-sub"></span></span>',
 			'</button>',
@@ -415,11 +421,12 @@
 			'<span class="ttc-teaser-status"><span class="ttc-dot-live" aria-hidden="true"></span><span class="ttc-teaser-online"></span></span>',
 			'<p class="ttc-teaser-text"></p>',
 			'</section>',
-			'<section class="ttc-panel" role="dialog" aria-modal="false" aria-label="' + escapeAttr(config.strings.title) + '">',
+			'<section class="ttc-panel" id="ttc-sync-panel" role="dialog" aria-modal="true" aria-label="' + escapeAttr(config.strings.title) + '">',
 			'<header class="ttc-header">',
 			'<span class="ttc-header-avatar">' + markHtml() + '</span>',
 			'<div class="ttc-heading"><strong class="ttc-title"></strong><span class="ttc-status"><span class="ttc-status-dot" aria-hidden="true"></span><span class="ttc-status-text"></span></span></div>',
-			'<button type="button" class="ttc-close" aria-label="' + escapeAttr(config.strings.close) + '"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg></button>',
+			'<button type="button" class="ttc-clear" title="' + escapeAttr(config.strings.clear) + '" aria-label="' + escapeAttr(config.strings.clear) + '"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg></button>',
+			'<button type="button" class="ttc-close" title="' + escapeAttr(config.strings.close) + '" aria-label="' + escapeAttr(config.strings.close) + '"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M6 6l12 12M18 6L6 18"/></svg></button>',
 			'</header>',
 			'<div class="ttc-messages" role="log" aria-live="polite">',
 			'<div class="ttc-thread"></div>',
@@ -511,9 +518,36 @@
 			launcherEl.focus();
 		});
 
+		root.querySelector('.ttc-clear').addEventListener('click', function () {
+			clearConversation();
+			inputEl.focus();
+		});
+
 		root.addEventListener('keydown', function (event) {
 			if ('Escape' === event.key) {
 				setOpen(false);
+				launcherEl.focus();
+				return;
+			}
+
+			if ('Tab' !== event.key || !isOpen()) {
+				return;
+			}
+
+			var focusables = panel.querySelectorAll('button:not([disabled]), a[href], textarea:not([disabled])');
+			if (!focusables.length) {
+				return;
+			}
+
+			var first = focusables[0];
+			var last = focusables[focusables.length - 1];
+
+			if (event.shiftKey && document.activeElement === first) {
+				event.preventDefault();
+				last.focus();
+			} else if (!event.shiftKey && document.activeElement === last) {
+				event.preventDefault();
+				first.focus();
 			}
 		});
 
@@ -559,6 +593,21 @@
 			startersEl.hidden = true;
 		}
 
+		scrollToBottom();
+	}
+
+	function clearConversation() {
+		history = [];
+		lastPayload = null;
+		try {
+			window.sessionStorage.removeItem(config.storageKey);
+		} catch (error) {
+			/* ignore */
+		}
+		threadEl.innerHTML = '';
+		hideTyping();
+		startersEl.hidden = false;
+		appendMessage('assistant', config.greeting, Date.now());
 		scrollToBottom();
 	}
 
@@ -675,7 +724,7 @@
 		}
 		typingEl = document.createElement('div');
 		typingEl.className = 'ttc-row ttc-row-assistant ttc-typing';
-		typingEl.innerHTML = '<div class="ttc-msg-avatar">' + markHtml() + '</div><div class="ttc-msg-body"><div class="ttc-bubble"><span class="ttc-dot"></span><span class="ttc-dot"></span><span class="ttc-dot"></span><span class="ttc-sr">' + escapeHtml(config.strings.typing) + '</span></div></div>';
+		typingEl.innerHTML = '<div class="ttc-msg-avatar">' + markHtml() + '</div><div class="ttc-msg-body"><div class="ttc-bubble" aria-hidden="true"><span class="ttc-dot"></span><span class="ttc-dot"></span><span class="ttc-dot"></span></div><span class="ttc-sr">' + escapeHtml(config.strings.typing) + '</span></div>';
 		threadEl.appendChild(typingEl);
 		scrollToBottom();
 	}
@@ -721,33 +770,58 @@
 		requestReply();
 	}
 
-	function requestReply() {
+	function requestReply(retryPayload) {
+		if (pending) {
+			return;
+		}
+
 		setPending(true);
 		showTyping();
 
-		var payload = history.slice(-Number(config.maxHistory || 10)).map(function (message) {
+		var payload = retryPayload || history.slice(-Number(config.maxHistory || 10)).map(function (message) {
 			return { role: message.role, content: message.content };
 		});
+		lastPayload = payload;
 
-		window.fetch(config.endpoint, {
+		var headers = { 'Content-Type': 'application/json' };
+		if (config.token) {
+			headers['x-csync-token'] = config.token;
+		}
+
+		inflight = 'undefined' !== typeof AbortController ? new AbortController() : null;
+		var timer = window.setTimeout(function () {
+			if (inflight) {
+				inflight.abort();
+			}
+		}, TIMEOUT_MS);
+
+		var options = {
 			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
+			headers: headers,
 			body: JSON.stringify({ messages: payload }),
 			credentials: 'same-origin'
-		}).then(function (response) {
+		};
+		if (inflight) {
+			options.signal = inflight.signal;
+		}
+
+		window.fetch(config.endpoint, options).then(function (response) {
 			if (!response.ok) {
 				throw new Error('HTTP ' + response.status);
 			}
 			return response.json();
 		}).then(function (data) {
+			window.clearTimeout(timer);
+			inflight = null;
 			hideTyping();
 			setPending(false);
 
 			if (!data || typeof data.reply !== 'string' || !data.reply) {
-				appendMessage('assistant', config.strings.error, Date.now());
+				showFailure(false);
 				return;
 			}
 
+			lastPayload = null;
 			var at = Date.now();
 			var bubble = appendMessage('assistant', data.reply, at);
 			appendFallbackLinks(bubble, data.links);
@@ -755,12 +829,32 @@
 			history.push({ role: 'assistant', content: data.reply, at: at });
 			saveHistory();
 			scrollToBottom();
-		}).catch(function () {
+		}).catch(function (error) {
+			window.clearTimeout(timer);
+			inflight = null;
 			hideTyping();
 			setPending(false);
-			appendMessage('assistant', config.strings.error, Date.now());
+			showFailure(!!error && 'AbortError' === error.name);
 			scrollToBottom();
 		});
+	}
+
+	function showFailure(timedOut) {
+		var bubble = appendMessage('assistant', timedOut ? config.strings.timeout : config.strings.error, Date.now());
+
+		if (!lastPayload) {
+			return;
+		}
+
+		var retry = document.createElement('button');
+		retry.type = 'button';
+		retry.className = 'ttc-retry';
+		retry.textContent = config.strings.retry;
+		retry.addEventListener('click', function () {
+			retry.disabled = true;
+			requestReply(lastPayload);
+		});
+		bubble.appendChild(retry);
 	}
 
 	function appendFallbackLinks(bubble, links) {

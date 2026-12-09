@@ -22,6 +22,8 @@ Concierge Scout builds its knowledge from what any visitor can already see, so i
 
 The assistant answers only from that snapshot plus the policies and knowledge base you write, and can add one link button that points to a real page. Links are validated server-side, so the AI cannot invent URLs.
 
+Concierge Scout is the public-pages tier of the Concierge family. Its database-connected companion, **Concierge Sync**, reads the site's published content directly and is used only when the client permits database access. Install one per site.
+
 The plugin folder ships a `docs/` set: `README.md` (manual and operations), `CLIENT-REQUIREMENTS.md` (hand-off checklist) and `ARCHITECTURE.md` (class map, data flow, storage).
 
 **Site Profile (the only per-site setup)**
@@ -70,7 +72,11 @@ Everything visible is in the Site Profile. The shared widget CSS reads `--ttc-pr
 
 = Which Gemini model should I use? =
 
-A lite flash model — the default `gemini-3.5-flash-lite` is the cheapest sensible choice for short support answers; `gemini-3.5-flash` or the 2.5 flash models cost more and only help if answers feel thin. The field accepts any model on your key that supports `generateContent`, and the admin warning shows when a name is not offered. `docs/README.md` has the full list and notes.
+A lite flash model. There is no monthly subscription — Gemini bills per token, and the lite/flash models also have a free tier. `gemini-3.5-flash-lite` is the default and fallback; `gemini-2.5-flash-lite` costs less and `gemini-3.1-flash-lite` sits between them. The field accepts any model on your key that supports `generateContent`, and the admin warning shows when a name is not offered. `docs/README.md` has current prices, per-turn costs and shared-key notes.
+
+= Can two sites share one Gemini API key? =
+
+Yes. Keys belong to a Google Cloud project, not a domain, so two sites can run at once on one key. They then share that project's quota, rate limits and billing, and each site's daily budget counts only its own usage. For client work use one key per site so quota, billing and revocation stay separate. Keep the key in `wp-config.php`, never in the widget.
 
 = Why did no link button appear? =
 

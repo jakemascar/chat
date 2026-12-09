@@ -2,7 +2,7 @@
 /**
  * Public chat REST endpoint with IP rate limiting and graceful fallbacks.
  *
- * @package TaskTweaky_AI
+ * @package Concierge_Sync
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -10,18 +10,20 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Registers POST /tasktweaky-ai/v1/chat.
+ * Registers POST /concierge-sync/v1/chat.
  */
-class ID_AI_REST_Controller {
+class CSYNC_REST_Controller {
 
-	const NAMESPACE_V1 = 'tasktweaky-ai/v1';
+	const NAMESPACE_V1 = 'concierge-sync/v1';
 	const ROUTE        = '/chat';
 
 	const MAX_MESSAGES      = 10;
 	const MAX_USER_CHARS    = 500;
 	const MAX_MODEL_CHARS   = 1200;
+	const MAX_BODY_CHARS    = 20000;
 	const RATE_PER_MINUTE   = 15;
 	const RATE_PER_HOUR     = 60;
+	const TOKEN_TTL_DAYS    = 30;
 
 	public function __construct() {
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
@@ -50,6 +52,11 @@ class ID_AI_REST_Controller {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function handle_chat( $request ) {
+		$guard = self::guard( $request );
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
+
 		$messages = $this->prepare_messages( $request->get_param( 'messages' ) );
 
 		if ( is_wp_error( $messages ) ) {
@@ -61,7 +68,11 @@ class ID_AI_REST_Controller {
 			return $this->fallback_response( $limited );
 		}
 
-		$result = ID_AI_Gemini_Client::generate( $messages );
+		if ( CSYNC_Gemini_Client::budget_exhausted() ) {
+			return $this->fallback_response( 'budget' );
+		}
+
+		$result = CSYNC_Gemini_Client::generate( $messages );
 
 		if ( is_wp_error( $result ) ) {
 			return $this->fallback_response( $result->get_error_code() );
@@ -95,10 +106,11 @@ class ID_AI_REST_Controller {
 	 */
 	public function prepare_messages( $raw ) {
 		if ( ! is_array( $raw ) ) {
-			return new WP_Error( 'id_ai_invalid_messages', 'messages must be an array.', array( 'status' => 400 ) );
+			return new WP_Error( 'csync_invalid_messages', 'messages must be an array.', array( 'status' => 400 ) );
 		}
 
 		$clean = array();
+		$chars = 0;
 		foreach ( array_slice( $raw, -self::MAX_MESSAGES ) as $message ) {
 			if ( ! is_array( $message ) || ! isset( $message['content'] ) || ! is_scalar( $message['content'] ) ) {
 				continue;
@@ -117,6 +129,11 @@ class ID_AI_REST_Controller {
 				$text = substr( $text, 0, $limit );
 			}
 
+			$chars += strlen( $text );
+			if ( $chars > self::MAX_BODY_CHARS ) {
+				return new WP_Error( 'csync_too_large', 'Conversation payload is too large.', array( 'status' => 413 ) );
+			}
+
 			$clean[] = array(
 				'role'    => $role,
 				'content' => $text,
@@ -124,7 +141,7 @@ class ID_AI_REST_Controller {
 		}
 
 		if ( empty( $clean ) || 'user' !== $clean[ count( $clean ) - 1 ]['role'] ) {
-			return new WP_Error( 'id_ai_no_message', 'Send a user message to start the conversation.', array( 'status' => 400 ) );
+			return new WP_Error( 'csync_no_message', 'Send a user message to start the conversation.', array( 'status' => 400 ) );
 		}
 
 		return $clean;
@@ -137,9 +154,9 @@ class ID_AI_REST_Controller {
 	 * @return string
 	 */
 	public static function rate_limit( $ip ) {
-		$suffix = md5( 'id_ai|' . $ip . '|' . wp_salt( 'nonce' ) );
-		$minute = 'id_ai_rl_m_' . $suffix;
-		$hour   = 'id_ai_rl_h_' . $suffix;
+		$suffix = md5( 'csync|' . $ip . '|' . wp_salt( 'nonce' ) );
+		$minute = 'csync_rl_m_' . $suffix;
+		$hour   = 'csync_rl_h_' . $suffix;
 
 		$per_minute = (int) get_transient( $minute );
 		$per_hour   = (int) get_transient( $hour );
@@ -162,7 +179,91 @@ class ID_AI_REST_Controller {
 		 *
 		 * @param string $ip Client IP.
 		 */
-		return (string) apply_filters( 'id_ai_client_ip', $ip );
+		return (string) apply_filters( 'csync_client_ip', $ip );
+	}
+
+	/**
+	 * Day-bucketed HMAC handed to the widget on page render.
+	 *
+	 * Rotates daily and stays valid for TOKEN_TTL_DAYS so cached pages keep
+	 * working; it stops scripted clients that never loaded the page.
+	 *
+	 * @return string
+	 */
+	public static function token() {
+		$day = (int) floor( time() / DAY_IN_SECONDS );
+
+		return $day . '.' . self::sign( $day );
+	}
+
+	/**
+	 * Reject requests that carry no valid site token or come from another host.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return true|WP_Error
+	 */
+	private static function guard( $request ) {
+		if ( is_user_logged_in() && current_user_can( 'manage_options' ) ) {
+			return true;
+		}
+
+		if ( ! self::origin_ok( $request ) ) {
+			return new WP_Error( 'csync_origin', 'Requests must come from this site.', array( 'status' => 403 ) );
+		}
+
+		$token = (string) $request->get_header( 'x-csync-token' );
+		if ( ! self::verify_token( $token ) ) {
+			return new WP_Error( 'csync_token', 'Chat session token is missing or expired.', array( 'status' => 403 ) );
+		}
+
+		return true;
+	}
+
+	/**
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return bool
+	 */
+	private static function origin_ok( $request ) {
+		$origin = (string) $request->get_header( 'origin' );
+		if ( '' === $origin ) {
+			$origin = (string) $request->get_header( 'referer' );
+		}
+		if ( '' === $origin ) {
+			return true;
+		}
+
+		$host = (string) wp_parse_url( $origin, PHP_URL_HOST );
+		$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST );
+
+		return '' !== $host && '' !== $home && 0 === strcasecmp( $host, $home );
+	}
+
+	/**
+	 * @param string $token Token from the widget.
+	 * @return bool
+	 */
+	private static function verify_token( $token ) {
+		$parts = explode( '.', (string) $token );
+		if ( 2 !== count( $parts ) || ! ctype_digit( $parts[0] ) ) {
+			return false;
+		}
+
+		$day   = (int) $parts[0];
+		$today = (int) floor( time() / DAY_IN_SECONDS );
+
+		if ( $day < ( $today - self::TOKEN_TTL_DAYS ) || $day > ( $today + 1 ) ) {
+			return false;
+		}
+
+		return hash_equals( self::sign( $day ), (string) $parts[1] );
+	}
+
+	/**
+	 * @param int $day Day bucket.
+	 * @return string
+	 */
+	private static function sign( $day ) {
+		return substr( hash_hmac( 'sha256', 'csync-chat|' . (int) $day, wp_salt( 'nonce' ) ), 0, 40 );
 	}
 
 	/**
@@ -243,23 +344,23 @@ class ID_AI_REST_Controller {
 			return '';
 		}
 
-		$settings = ID_AI_Settings::get_settings();
-		$cta_path = trim( (string) wp_parse_url( ID_AI_Settings::absolute_url( isset( $settings['submit_task_url'] ) ? $settings['submit_task_url'] : '' ), PHP_URL_PATH ), '/' );
+		$settings = CSYNC_Settings::get_settings();
+		$cta_path = trim( (string) wp_parse_url( CSYNC_Settings::absolute_url( isset( $settings['submit_task_url'] ) ? $settings['submit_task_url'] : '' ), PHP_URL_PATH ), '/' );
 		$url_path = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
 
 		if ( '' !== $cta_path && $cta_path === $url_path ) {
-			return ID_AI_Settings::absolute_url( $url );
+			return CSYNC_Settings::absolute_url( $url );
 		}
 
-		if ( ID_AI_Context_Builder::is_known_url( $url ) ) {
-			return ID_AI_Settings::absolute_url( $url );
+		if ( CSYNC_Context_Builder::is_known_url( $url ) ) {
+			return CSYNC_Settings::absolute_url( $url );
 		}
 
 		return '';
 	}
 
 	private static function contact_links() {
-		$settings = ID_AI_Settings::get_settings();
+		$settings = CSYNC_Settings::get_settings();
 		$links    = array();
 
 		if ( ! empty( $settings['messenger_url'] ) ) {
@@ -283,23 +384,27 @@ class ID_AI_REST_Controller {
 	 */
 	private function fallback_response( $reason ) {
 		$links    = self::contact_links();
-		$settings = ID_AI_Settings::get_settings();
+		$settings = CSYNC_Settings::get_settings();
 
 		if ( 'rate_limited' === $reason ) {
-			$message = __( 'You are sending messages a little too quickly. Please wait a moment and try again.', 'tasktweaky-ai-concierge' );
+			$message = __( 'You are sending messages a little too quickly. Please wait a moment and try again.', 'concierge-sync' );
 		} else {
-			$message = __( "I don't have that detail yet. Send us a message and the team will help you directly.", 'tasktweaky-ai-concierge' );
+			if ( 'budget' === $reason ) {
+				$message = __( 'The assistant has reached its usage limit for today. Please send us a message and the team will help you directly.', 'concierge-sync' );
+			} else {
+				$message = __( "I don't have that detail yet. Send us a message and the team will help you directly.", 'concierge-sync' );
+			}
 
-			$cta_url = ID_AI_Settings::absolute_url( isset( $settings['submit_task_url'] ) ? $settings['submit_task_url'] : '' );
+			$cta_url = CSYNC_Settings::absolute_url( isset( $settings['submit_task_url'] ) ? $settings['submit_task_url'] : '' );
 			if ( '' !== $cta_url ) {
 				$label    = isset( $settings['submit_task_label'] ) ? trim( (string) $settings['submit_task_label'] ) : '';
-				$message .= ' [PAGE_LINK: url="' . esc_url_raw( $cta_url ) . '" | label="' . ( '' !== $label ? $label : __( 'Contact us', 'tasktweaky-ai-concierge' ) ) . '"]';
+				$message .= ' [PAGE_LINK: url="' . esc_url_raw( $cta_url ) . '" | label="' . ( '' !== $label ? $label : __( 'Contact us', 'concierge-sync' ) ) . '"]';
 			}
 
 			if ( isset( $links['email'] ) ) {
-				$message .= ' ' . sprintf( __( 'Or email us at %s.', 'tasktweaky-ai-concierge' ), $settings['contact_email'] );
+				$message .= ' ' . sprintf( __( 'Or email us at %s.', 'concierge-sync' ), $settings['contact_email'] );
 			} elseif ( $links ) {
-				$message .= ' ' . __( 'You can also message the team on Messenger or WhatsApp.', 'tasktweaky-ai-concierge' );
+				$message .= ' ' . __( 'You can also message the team on Messenger or WhatsApp.', 'concierge-sync' );
 			}
 		}
 

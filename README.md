@@ -1,22 +1,21 @@
-# TaskTweaky AI chat
+# Concierge chat plugins
 
-WordPress plugins for an AI concierge that answers visitor questions from a
-site's public pages.
+WordPress AI concierge plugins that answer visitor questions from a site's own
+content. One codebase, two tiers, chosen by the access the client permits.
 
-## Layout
+## Plugins
 
 | Path | Plugin | Tier |
 |---|---|---|
-| `wordpress/concierge-scout/` | Concierge Scout | Public pages only; never reads the database |
-| `wordpress/ai-concierge/` | AI Concierge | Database-connected tier; used only when the client permits site access |
+| `wordpress/concierge-scout/` | **Concierge Scout** | Public pages only; crawls sitemaps and public URLs and never reads the database |
+| `wordpress/concierge-sync/` | **Concierge Sync** | Database-connected tier; reads published content directly and stays in sync on save; use only when the client permits site access |
 
 Each plugin folder is a complete, installable WordPress plugin. Build the
 install zip from the plugin folder itself; zips are not tracked.
 
 ## Docs
 
-Every plugin ships its own manual:
-
-- `docs/README.md` — operations manual
-- `docs/CLIENT-REQUIREMENTS.md` — hand-off checklist
-- `docs/ARCHITECTURE.md` — classes, data flow and storage
+- `wordpress/concierge-scout/docs/` — operations manual, client requirements and architecture.
+- `wordpress/concierge-sync/docs/` — operations manual, client requirements and architecture.
+- `wordpress/concierge-scout/readme.txt` — install steps, FAQ and changelog.
+- `wordpress/concierge-sync/readme.txt` — install steps, FAQ, model guidance and changelog.

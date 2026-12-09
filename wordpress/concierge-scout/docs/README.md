@@ -8,6 +8,10 @@ public pages only. It never reads the database, post meta or private
 endpoints, so the same zip works on any WordPress site: all per-site
 differences live in the Site Profile in wp-admin.
 
+It is the public-pages tier of the Concierge family. The database-connected
+companion is **Concierge Sync**, which reads published content directly and is
+used only when the client permits database access. Install one per site.
+
 Related documents:
 
 - `CLIENT-REQUIREMENTS.md` — what a new client/site must provide before install.
@@ -166,31 +170,89 @@ and crawl state when the plugin is deleted" is enabled.
 - Prices are known only when public on the page; instant database-level
   accuracy belongs to a database-connected tier, not this plugin.
 
-## 11. Choosing a Gemini model
+## 11. Gemini model choice and cost
 
 The **Gemini model** field accepts any model name your API key offers that
 supports `generateContent`. Chat turns here are short (last 10 messages, reply
-≤ 1200 chars, knowledge context ≤ 6000 chars), so the cheapest "lite" models
-are usually enough. All are paid-tier models: the key needs billing enabled.
+≤ 1200 chars, knowledge context ≤ 6000 chars), so a cheap "lite" model is
+usually enough.
 
-| Model name | Tier | When to use it |
+### No subscription fee
+
+There is **no monthly minimum or subscription fee**. Gemini bills
+pay-as-you-go per 1,000,000 (1M) tokens, and the lite/flash models also have a
+free tier with modest per-minute and per-day quotas. For a production site,
+enable billing on the Google Cloud project that owns the key. The plugin sends
+normal (non-batch) requests, so the Standard prices apply.
+
+Prices below are Standard tier, checked **9 December 2026**. Google bills in
+**USD**; peso amounts are a reference conversion at **₱64 = US$1** (rounded,
+9 Dec 2026). Your card's conversion rate and bank fees apply, and a weaker peso
+raises the peso figure — the USD price is the fixed one.
+
+| Model name | Input per 1M (USD / ₱) | Output per 1M (USD / ₱) | Notes |
+|---|---|---|---|
+| `gemini-2.5-flash-lite` | $0.10 / ₱6.40 | $0.40 / ₱25.60 | Cheapest; fine for FAQ-style answers |
+| `gemini-3.1-flash-lite` | $0.25 / ₱16.00 | $1.50 / ₱96.00 | Slightly cheaper than the default |
+| `gemini-3.5-flash-lite` | $0.30 / ₱19.20 | $2.50 / ₱160.00 | Plugin default and built-in fallback |
+| `gemini-3-flash-preview` | $0.50 / ₱32.00 | $3.00 / ₱192.00 | Preview; stronger flash-class |
+| `gemini-3.6-flash` / `gemini-3.8-flash` | $0.75 / ₱48.00 | $3.75 / ₱240.00 | Introductory price; doubles to $1.50/₱96 and $7.50/₱480 on 1 Jan 2027 |
+| `gemini-3.1-pro-preview` | $2.00 / ₱128.00 | $12.00 / ₱768.00 | Pro class; overkill for short support answers |
+
+The lite and flash models above have a free tier. `gemini-2.0-flash` and
+`gemini-2.0-flash-lite` no longer appear on Google's current price list and
+should be treated as retired — use `gemini-2.5-flash-lite` instead. Newer
+families appear regularly; check the current price page before typing a new
+name into the field.
+
+### Cost per chat turn
+
+A typical turn sends about 2,500 input tokens (curated facts, matched page
+lines and recent messages) and returns at most 500 output tokens.
+
+| Model | Approx. cost per turn (USD / ₱) | Turns per US$1 (₱64) |
 |---|---|---|
-| `gemini-3.5-flash-lite` | Lite flash | Plugin default and built-in fallback. Cheapest fast option; fine for FAQ-style answers |
-| `gemini-3.5-flash` | Flash | Better at multi-step or comparison answers; still low cost |
-| `gemini-2.5-flash-lite` | Lite flash (previous gen) | Good choice if the 3.x names are not offered to your key |
-| `gemini-2.5-flash` | Flash (previous gen) | Previous-gen workhorse; solid price/quality |
-| `gemini-2.0-flash-lite` | Lite flash (older) | Oldest, cheapest still-serving option |
-| `gemini-2.0-flash` | Flash (older) | Widely available, cheap |
+| `gemini-2.5-flash-lite` | $0.00045 / ₱0.029 | ~2,200 |
+| `gemini-3.1-flash-lite` | $0.0014 / ₱0.088 | ~725 |
+| `gemini-3.5-flash-lite` (default) | $0.0020 / ₱0.13 | ~500 |
+| `gemini-3.6/3.8-flash` (until 31 Dec 2026) | $0.0038 / ₱0.24 | ~265 |
+| `gemini-3.6/3.8-flash` (from 1 Jan 2027) | $0.0075 / ₱0.48 | ~133 |
+| `gemini-3.1-pro-preview` | $0.011 / ₱0.70 | ~90 |
+
+Example: 300 conversations × 3 turns = 900 turns, about **US$1.80 (≈₱115)** on
+the default model. A quiet site spends cents to a few dollars (tens to a few
+hundred pesos) per month; the **Daily token budget** caps the worst case.
 
 Rules of thumb:
 
-- Start with a **lite** model. Move up to **flash** only if visitors get thin or
-  generic answers; jump within the same generation first.
+- Start with the default **lite** model. Move up only if visitors get thin or
+  generic answers; `gemini-2.5-flash-lite` is the budget option.
 - Avoid **pro** models here — they cost several times more and add little for
   short support answers.
-- Model names, availability and prices change. Confirm the exact name and
-  current price on Google's Gemini pricing/model page before quoting a client.
 - After saving a new name, reload the admin page: if the key does not offer
-  that model, a warning appears and replies fall back to the built-in model.
+  that model, a warning appears and replies fall back to the default.
 - Switching to a non-Google provider requires a code change, not just a new
   name in this field.
+
+### Can two sites share one Gemini API key?
+
+Yes. A key belongs to a Google Cloud project, not to a domain, so two sites can
+run the concierge at the same time on one key. Caveats:
+
+- **Shared quota and rate limits.** Both sites draw on the same project, so a
+  busy site or a 429 response affects the other. This matters most on the free
+  tier.
+- **Shared billing, separate budgets.** Each site's **Daily token budget**
+  counts only its own local usage, so two sites do not add up to one combined
+  cap. Set each budget with the total in mind, or add a Google Cloud budget
+  alert on the project.
+- **Shared restrictions.** Model access applies to both; if you add IP
+  restrictions to the key, list every server.
+- Per-visitor chat limits, the circuit breaker and the 30-day token are per
+  site and unaffected.
+
+For client work, prefer **one key per site** (ideally one project per client).
+That separates billing and quota, lets you revoke one client without touching
+the others, and keeps usage reports meaningful. Keep the key in `wp-config.php`
+(`CNS_GEMINI_API_KEY`), never in the database. Concierge Sync reads the same
+constant, so one definition covers both plugins.

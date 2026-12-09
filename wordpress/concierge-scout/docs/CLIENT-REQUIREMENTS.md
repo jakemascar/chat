@@ -10,7 +10,8 @@ requested.
 - [ ] Permission to run automated reads of the site's public pages
       (robots.txt / terms confirm it; client signs the consent checkbox)
 - [ ] A Google Gemini API key owned by the client, or approval to create one
-      with their billing account
+      with their billing account (pay-as-you-go per token, no monthly fee —
+      see `docs/README.md` §11)
 - [ ] Page-cache / CDN access (or a client contact) to purge the cache after
       activation and updates
 
